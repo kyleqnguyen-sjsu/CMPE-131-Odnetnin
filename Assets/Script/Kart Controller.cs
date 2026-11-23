@@ -11,9 +11,11 @@ using UnityEngine.InputSystem;
 //
 //  KEYS
 //    W = gas     S = brake / reverse     A, D = steer     Space = drift
+//    Hold 1 = respawn at the last safe spot on the track
 //
 //  HOW IT WORKS
 //  Every physics step, the script does these jobs in order:
+//    0. Respawn    - if 1 is held long enough, go back to the last safe spot
 //    1. Drift      - decide if the kart is drifting
 //    2. Steering   - turn the front wheels
 //    3. Pedals     - engine power and brakes
@@ -32,6 +34,10 @@ using UnityEngine.InputSystem;
 //  Set the Rigidbody mass to the car's weight in kg (the Hellcat
 //  is about 2017 kg). Power and braking depend on it, and the
 //  suspension adjusts itself to match.
+//
+//  For respawn: put the road on its own layer (for example
+//  "Track"), keep the rails and walls OFF that layer, and set
+//  Track Layers on this component to that layer.
 // ============================================================
 [RequireComponent(typeof(Rigidbody))]
 public class KartController : MonoBehaviour
@@ -129,6 +135,26 @@ public class KartController : MonoBehaviour
     public float centerOfMassYMeters = -0.35f;
 
 
+    [Header("Respawn")]
+
+    // Only ground on these layers counts as "on the track".
+    // Put the road on its own layer and leave the rails off it.
+    public LayerMask trackLayers;
+
+    // Hold the respawn key (1) this long to go back, in seconds
+    public float respawnHoldSeconds = DefaultRespawnHoldSeconds;
+
+    // How often a safe spot is saved, in seconds
+    public float safePointInterval = 0.25f;
+
+    // How far above the saved spot the kart drops from, in meters
+    public float respawnLiftMeters = 0.5f;
+
+    // How upright the kart must be to save a spot (1 = perfectly flat, 0 = on its side)
+    [Range(0f, 1f)]
+    public float minUprightToSave = 0.8f;
+
+
     [Header("Engine Sound")]
 
     // The AudioSource that plays the acceleration loop
@@ -144,7 +170,7 @@ public class KartController : MonoBehaviour
 
     // How fast the sound follows changes (higher = snappier)
     public float audioResponse = 6f;
-    
+
     // ========================================================
     //  FIXED NUMBERS  (fine to leave alone)
     // ========================================================
@@ -154,6 +180,9 @@ public class KartController : MonoBehaviour
     private const float MphToMps = 0.44704f;
     private const float HpToWatts = 745.7f;
     private const float Gravity = 9.81f;
+
+    // Default respawn hold time. The Controls page reads this, too.
+    public const float DefaultRespawnHoldSeconds = 3f;
 
     // ----- The car -----
 
@@ -265,6 +294,14 @@ public class KartController : MonoBehaviour
     private float currentRearGrip;
     private float slipAngleDeg;
 
+    // Respawn memory
+    private bool respawnPressed;
+    private float respawnHeldTime;
+    private bool hasSafePoint;
+    private Vector3 safePosition;
+    private Quaternion safeRotation;
+    private float safePointTimer;
+
     // Measured once at the start
     private float wheelRadius;
     private float wheelbase;
@@ -281,6 +318,33 @@ public class KartController : MonoBehaviour
     {
         get { return throttle; }
     }
+
+    // True while the respawn key is being held
+    public bool IsHoldingRespawn
+    {
+        get { return respawnHeldTime > 0f; }
+    }
+
+    // 0 to 1 progress toward respawning
+    public float RespawnProgress
+    {
+        get { return Mathf.Clamp01(respawnHeldTime / Mathf.Max(0.05f, respawnHoldSeconds)); }
+    }
+
+    public float RespawnSecondsLeft
+    {
+        get { return Mathf.Max(0f, respawnHoldSeconds - respawnHeldTime); }
+    }
+
+    public float RespawnHoldSeconds
+    {
+        get { return respawnHoldSeconds; }
+    }
+
+    // Fired right after the kart is teleported back to a safe spot.
+    // The camera listens to this so it can snap instead of swooping.
+    // The Vector3 is how far the kart moved.
+    public event System.Action<Vector3> Respawned;
 
     public float CurrentSpeed
     {
@@ -330,7 +394,7 @@ public class KartController : MonoBehaviour
         wheelbase = MeasureWheelbase();
 
         ApplySuspension();
-        
+
         if (engineAudio != null)
         {
             engineAudio.loop = true;
@@ -351,6 +415,12 @@ public class KartController : MonoBehaviour
     void FixedUpdate()
     {
         float dt = Time.fixedDeltaTime;
+
+        // Respawn first. If it just happened, skip the rest of this step.
+        if (HandleRespawn(dt))
+            return;
+
+        SaveSafePoint(dt);
 
         // Speed along the kart's nose. Negative = rolling backwards.
         Vector3 localVelocity =
@@ -410,7 +480,7 @@ public class KartController : MonoBehaviour
         engineAudio.pitch = Mathf.Lerp(engineAudio.pitch, targetPitch, t);
         engineAudio.volume = Mathf.Lerp(engineAudio.volume, targetVolume, t);
     }
-    
+
     // ========================================================
     //  INPUT
     // ========================================================
@@ -425,6 +495,7 @@ public class KartController : MonoBehaviour
             gasPressed = false;
             brakePressed = false;
             spacePressed = false;
+            respawnPressed = false;
             steering = 0f;
             return;
         }
@@ -432,6 +503,7 @@ public class KartController : MonoBehaviour
         gasPressed = keyboard.wKey.isPressed;
         brakePressed = keyboard.sKey.isPressed;
         spacePressed = keyboard.spaceKey.isPressed;
+        respawnPressed = keyboard.digit1Key.isPressed;
 
         bool left = keyboard.aKey.isPressed;
         bool right = keyboard.dKey.isPressed;
@@ -445,6 +517,119 @@ public class KartController : MonoBehaviour
 
         if (right && !left)
             steering = 1f;
+    }
+
+
+    // ========================================================
+    //  RESPAWN
+    // ========================================================
+
+    // Returns true on the step where the kart was respawned
+    bool HandleRespawn(float dt)
+    {
+        if (!respawnPressed)
+        {
+            respawnHeldTime = 0f;
+            return false;
+        }
+
+        respawnHeldTime += dt;
+
+        if (respawnHeldTime < respawnHoldSeconds)
+            return false;
+
+        respawnHeldTime = 0f;
+
+        if (!hasSafePoint)
+            return false;
+
+        RespawnAtSafePoint();
+        return true;
+    }
+
+    // Every so often, remember where the kart is if it is
+    // fully on the track and the right way up
+    void SaveSafePoint(float dt)
+    {
+        safePointTimer -= dt;
+
+        if (safePointTimer > 0f)
+            return;
+
+        if (!AllWheelsOnTrack())
+            return;
+
+        // transform.up.y is 1 when flat, 0 on its side, negative when upside down
+        if (transform.up.y < minUprightToSave)
+            return;
+
+        safePointTimer = safePointInterval;
+
+        safePosition = rb.position;
+
+        // Keep only the direction it faced, so it comes back level
+        float yaw = transform.eulerAngles.y;
+        safeRotation = Quaternion.Euler(0f, yaw, 0f);
+
+        hasSafePoint = true;
+    }
+
+    bool AllWheelsOnTrack()
+    {
+        return WheelOnTrack(frontLeftWheel) &&
+               WheelOnTrack(frontRightWheel) &&
+               WheelOnTrack(rearLeftWheel) &&
+               WheelOnTrack(rearRightWheel);
+    }
+
+    bool WheelOnTrack(WheelCollider wheel)
+    {
+        WheelHit hit;
+
+        if (!wheel.GetGroundHit(out hit))
+            return false;
+
+        // Is the thing under this wheel on a track layer?
+        int layerBit = 1 << hit.collider.gameObject.layer;
+
+        return (trackLayers.value & layerBit) != 0;
+    }
+
+    void RespawnAtSafePoint()
+    {
+        Vector3 oldPosition = rb.position;
+
+        // Stop all movement
+        rb.linearVelocity = Vector3.zero;
+        rb.angularVelocity = Vector3.zero;
+
+        // Move the kart, dropped from a little above the track
+        rb.position = safePosition + Vector3.up * respawnLiftMeters;
+        rb.rotation = safeRotation;
+        transform.SetPositionAndRotation(rb.position, rb.rotation);
+
+        // Clear the script's own memory of the old state
+        isDrifting = false;
+        throttle = 0f;
+        currentSteerAngle = 0f;
+        currentRearGrip = tireGripG;
+
+        // Clear leftover wheel forces
+        WheelCollider[] wheels =
+            { frontLeftWheel, frontRightWheel, rearLeftWheel, rearRightWheel };
+
+        foreach (WheelCollider wheel in wheels)
+        {
+            wheel.motorTorque = 0f;
+            wheel.brakeTorque = 0f;
+            wheel.steerAngle = 0f;
+        }
+
+        Physics.SyncTransforms();
+
+        // Tell the camera (and anyone else listening)
+        if (Respawned != null)
+            Respawned(rb.position - oldPosition);
     }
 
 

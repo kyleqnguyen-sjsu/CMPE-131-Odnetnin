@@ -222,6 +222,121 @@ public static class MenuUI
     }
 
 
+    // A horizontal slider that matches the menu buttons. Goes from 0 to 1
+    // unless you pass a range. Whole numbers snap to 1 steps, and
+    // the keyboard moves one step at a time.
+    // Mouse: drag it. Keyboard: select it and press left or right.
+    public static Slider CreateSlider(
+        Transform parent,
+        float startValue,
+        UnityAction<float> onChanged,
+        float minValue = 0f,
+        float maxValue = 1f,
+        bool wholeNumbers = false)
+    {
+        const float RowHeight = 48f;
+        const float TrackShare = 0.28f;
+        const float HandleWidth = 28f;
+
+        GameObject go = new GameObject(
+            "Slider",
+            typeof(RectTransform),
+            typeof(Slider),
+            typeof(LayoutElement),
+            typeof(MenuHoverSelect)
+        );
+
+        go.transform.SetParent(parent, false);
+
+        LayoutElement element = go.GetComponent<LayoutElement>();
+        element.preferredHeight = RowHeight;
+        element.minHeight = RowHeight;
+
+        // Track (the dark bar). It also catches clicks on the slider.
+        GameObject track = new GameObject("Track", typeof(RectTransform), typeof(Image));
+        track.transform.SetParent(go.transform, false);
+
+        RectTransform trackRect = track.GetComponent<RectTransform>();
+        trackRect.anchorMin = new Vector2(0f, 0.5f - TrackShare / 2f);
+        trackRect.anchorMax = new Vector2(1f, 0.5f + TrackShare / 2f);
+        trackRect.offsetMin = Vector2.zero;
+        trackRect.offsetMax = Vector2.zero;
+
+        track.GetComponent<Image>().color = ButtonNormal;
+
+        // Fill (the blue part to the left of the handle)
+        GameObject fillArea = new GameObject("Fill Area", typeof(RectTransform));
+        fillArea.transform.SetParent(go.transform, false);
+
+        RectTransform fillAreaRect = fillArea.GetComponent<RectTransform>();
+        fillAreaRect.anchorMin = trackRect.anchorMin;
+        fillAreaRect.anchorMax = trackRect.anchorMax;
+        fillAreaRect.offsetMin = Vector2.zero;
+        fillAreaRect.offsetMax = Vector2.zero;
+
+        GameObject fill = new GameObject("Fill", typeof(RectTransform), typeof(Image));
+        fill.transform.SetParent(fillArea.transform, false);
+
+        RectTransform fillRect = fill.GetComponent<RectTransform>();
+        fillRect.anchorMin = Vector2.zero;
+        fillRect.anchorMax = Vector2.one;
+        fillRect.offsetMin = Vector2.zero;
+        fillRect.offsetMax = Vector2.zero;
+
+        Image fillImage = fill.GetComponent<Image>();
+        fillImage.color = ButtonHighlight;
+        fillImage.raycastTarget = false;
+
+        // Handle (the part you drag)
+        GameObject handleArea = new GameObject("Handle Area", typeof(RectTransform));
+        handleArea.transform.SetParent(go.transform, false);
+
+        RectTransform handleAreaRect = handleArea.GetComponent<RectTransform>();
+        handleAreaRect.anchorMin = Vector2.zero;
+        handleAreaRect.anchorMax = Vector2.one;
+        handleAreaRect.offsetMin = new Vector2(HandleWidth / 2f, 0f);
+        handleAreaRect.offsetMax = new Vector2(-HandleWidth / 2f, 0f);
+
+        GameObject handle = new GameObject("Handle", typeof(RectTransform), typeof(Image));
+        handle.transform.SetParent(handleArea.transform, false);
+
+        RectTransform handleRect = handle.GetComponent<RectTransform>();
+        handleRect.anchorMin = new Vector2(0f, 0f);
+        handleRect.anchorMax = new Vector2(0f, 1f);
+        handleRect.sizeDelta = new Vector2(HandleWidth, 0f);
+
+        Image handleImage = handle.GetComponent<Image>();
+        handleImage.color = Color.white;
+
+        // Wire it up
+        Slider slider = go.GetComponent<Slider>();
+        slider.fillRect = fillRect;
+        slider.handleRect = handleRect;
+        slider.targetGraphic = handleImage;
+        slider.direction = Slider.Direction.LeftToRight;
+        slider.minValue = minValue;
+        slider.maxValue = maxValue;
+        slider.wholeNumbers = wholeNumbers;
+
+        // The handle lights up when hovered or selected, like the buttons
+        ColorBlock colors = slider.colors;
+        colors.normalColor = MutedTextColor;
+        colors.highlightedColor = Color.white;
+        colors.selectedColor = Color.white;
+        colors.pressedColor = ButtonHighlight;
+        colors.fadeDuration = 0.08f;
+        slider.colors = colors;
+
+        // Set the starting position without calling onChanged
+        slider.SetValueWithoutNotify(Mathf.Clamp(startValue, minValue, maxValue));
+
+        if (onChanged != null)
+            slider.onValueChanged.AddListener(onChanged);
+
+        return slider;
+    }
+
+
     // ---------- Shared pages ----------
 
     public static TMP_Text CreateTitle(Transform page, string text, float size = 56f)
@@ -251,9 +366,10 @@ public static class MenuUI
             Row("S", "Brake / Reverse") +
             Row("A / D", "Steer left / right") +
             Row("Space", "Drift (hold while turning)") +
-            Row("C", "Switch camera view") +
+            Row("Left/Right", "Hold to look left / right") +
             Row("P", "Hold " + pauseHoldSeconds.ToString("0") + "s to pause") +
             Row("R", "Hold " + restartHoldSeconds.ToString("0") + "s to restart") +
+            Row("1", "Hold " + KartController.DefaultRespawnHoldSeconds.ToString("0") + "s to respawn on track") +
             Row("Esc", "Back (in menus)");
 
         TMP_Text text = CreateLabel(
@@ -269,6 +385,109 @@ public static class MenuUI
         CreateSpacer(page, 8f);
 
         return CreateButton(page, "Back", onBack);
+    }
+
+    // Settings page used by both menus. Returns the volume slider,
+    // which is the first thing the keyboard selects on this page.
+    public static Slider BuildSettingsPage(RectTransform page, UnityAction onBack)
+    {
+        CreateTitle(page, "Settings");
+        CreateSpacer(page, 16f);
+
+        // Volume: one slider that sets the master volume for the whole game
+        TMP_Text volumeLabel = CreateLabel(
+            page,
+            VolumeText(VolumeSettings.Volume),
+            30f,
+            TextAlignmentOptions.Left,
+            MutedTextColor
+        );
+
+        Slider volumeSlider = CreateSlider(
+            page,
+            VolumeSettings.Volume,
+            value =>
+            {
+                VolumeSettings.Volume = value;
+                volumeLabel.text = VolumeText(value);
+            }
+        );
+
+        CreateSpacer(page, 8f);
+
+        // Camera FOV: minimum (standing still) and maximum (at speed).
+        // The sliders only go between the limits set in CameraSettings.
+        TMP_Text minFovLabel = CreateLabel(
+            page,
+            FovText("Minimum FOV", CameraSettings.MinFov),
+            30f,
+            TextAlignmentOptions.Left,
+            MutedTextColor
+        );
+
+        Slider minFovSlider = CreateSlider(
+            page,
+            CameraSettings.MinFov,
+            null,
+            CameraSettings.MinFovLow,
+            CameraSettings.MinFovHigh,
+            true
+        );
+
+        TMP_Text maxFovLabel = CreateLabel(
+            page,
+            FovText("Maximum FOV", CameraSettings.MaxFov),
+            30f,
+            TextAlignmentOptions.Left,
+            MutedTextColor
+        );
+
+        Slider maxFovSlider = CreateSlider(
+            page,
+            CameraSettings.MaxFov,
+            null,
+            CameraSettings.MaxFovLow,
+            CameraSettings.MaxFovHigh,
+            true
+        );
+
+        // Moving one slider can push the other (min never goes above max),
+        // so after any change, refresh both sliders and both labels
+        UnityAction refreshFov = () =>
+        {
+            minFovSlider.SetValueWithoutNotify(CameraSettings.MinFov);
+            maxFovSlider.SetValueWithoutNotify(CameraSettings.MaxFov);
+
+            minFovLabel.text = FovText("Minimum FOV", CameraSettings.MinFov);
+            maxFovLabel.text = FovText("Maximum FOV", CameraSettings.MaxFov);
+        };
+
+        minFovSlider.onValueChanged.AddListener(value =>
+        {
+            CameraSettings.MinFov = value;
+            refreshFov();
+        });
+
+        maxFovSlider.onValueChanged.AddListener(value =>
+        {
+            CameraSettings.MaxFov = value;
+            refreshFov();
+        });
+
+        CreateSpacer(page, 16f);
+        CreateButton(page, "Back", onBack);
+
+        return volumeSlider;
+    }
+
+    private static string FovText(string name, float degrees)
+    {
+        return name + ": " + Mathf.RoundToInt(degrees) + "\u00B0";
+    }
+
+    private static string VolumeText(float volume)
+    {
+        return "Volume: " + Mathf.RoundToInt(volume * 100f) + "%";
     }
 
     private static string Row(string key, string action)

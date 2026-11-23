@@ -24,6 +24,7 @@ public class PauseMenu : MonoBehaviour
 
     private const string PagePause = "Pause";
     private const string PageControls = "Controls";
+    private const string PageSettings = "Settings";
     private const string PageLeaderboard = "Leaderboard";
 
     private const int LeaderboardRows = 10;
@@ -341,6 +342,7 @@ public class PauseMenu : MonoBehaviour
 
         BuildPausePage(menuCanvas.transform);
         BuildControlsPage(menuCanvas.transform);
+        BuildSettingsPage(menuCanvas.transform);
         BuildLeaderboardPage(menuCanvas.transform);
 
         menuCanvas.gameObject.SetActive(false);
@@ -357,6 +359,7 @@ public class PauseMenu : MonoBehaviour
 
         MenuUI.CreateButton(page, "Restart", RestartGame);
         MenuUI.CreateButton(page, "Controls", () => pages.Show(PageControls));
+        MenuUI.CreateButton(page, "Settings", () => pages.Show(PageSettings));
         MenuUI.CreateButton(page, "Local Leaderboard", ShowLeaderboard);
         MenuUI.CreateButton(page, "Exit to Main Menu", ExitToMainMenu);
 
@@ -375,6 +378,16 @@ public class PauseMenu : MonoBehaviour
         );
 
         pages.Add(PageControls, page.gameObject, back);
+    }
+
+    void BuildSettingsPage(Transform parent)
+    {
+        RectTransform page = MenuUI.CreatePage(parent, "Settings Page");
+
+        Slider volumeSlider = MenuUI.BuildSettingsPage(page, () => pages.ShowRoot());
+
+        // The slider is first, so the keyboard lands on it when the page opens
+        pages.Add(PageSettings, page.gameObject, volumeSlider);
     }
 
     void BuildLeaderboardPage(Transform parent)

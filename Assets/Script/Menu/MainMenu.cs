@@ -15,6 +15,7 @@ public class MainMenu : MonoBehaviour
     private const string PageControls = "Controls";
     private const string PageSettings = "Settings";
     private const string PageCredits = "Credits";
+    private const string PageGoodbye = "Goodbye";
 
     // Name and role shown on the Credits page, in display order
     private static readonly string[,] Credits =
@@ -54,8 +55,12 @@ public class MainMenu : MonoBehaviour
             return;
 
         // Esc goes back to the main page
-        if (Keyboard.current.escapeKey.wasPressedThisFrame && !pages.IsAtRoot)
+        if (Keyboard.current.escapeKey.wasPressedThisFrame &&
+            !pages.IsAtRoot &&
+            pages.Current != PageGoodbye)
+        {
             pages.ShowRoot();
+        }
     }
 
 
@@ -94,6 +99,7 @@ public class MainMenu : MonoBehaviour
         BuildControlsPage(canvas.transform);
         BuildSettingsPage(canvas.transform);
         BuildCreditsPage(canvas.transform);
+        BuildGoodbyePage(canvas.transform);
 
         pages.ShowRoot();
     }
@@ -113,6 +119,7 @@ public class MainMenu : MonoBehaviour
         MenuUI.CreateButton(page, "Controls", () => pages.Show(PageControls));
         MenuUI.CreateButton(page, "Settings", () => pages.Show(PageSettings));
         MenuUI.CreateButton(page, "Credits", () => pages.Show(PageCredits));
+        MenuUI.CreateButton(page, "Quit", QuitGame);
 
         pages.Add(PageMain, page.gameObject, start);
     }
@@ -135,15 +142,10 @@ public class MainMenu : MonoBehaviour
     {
         RectTransform page = MenuUI.CreatePage(parent, "Settings Page");
 
-        MenuUI.CreateTitle(page, "Settings");
-        MenuUI.CreateSpacer(page, 16f);
+        Slider volumeSlider = MenuUI.BuildSettingsPage(page, () => pages.ShowRoot());
 
-        // TODO: volume controls go here
-
-        MenuUI.CreateSpacer(page, 16f);
-        Button back = MenuUI.CreateButton(page, "Back", () => pages.ShowRoot());
-
-        pages.Add(PageSettings, page.gameObject, back);
+        // The slider is first, so the keyboard lands on it when the page opens
+        pages.Add(PageSettings, page.gameObject, volumeSlider);
     }
 
     void BuildCreditsPage(Transform parent)
@@ -170,6 +172,29 @@ public class MainMenu : MonoBehaviour
     }
 
 
+    // Shown after Quit in the browser build, where a game cannot close
+    // its own tab. Everything is silent and the player can close the tab.
+    void BuildGoodbyePage(Transform parent)
+    {
+        RectTransform page = MenuUI.CreatePage(parent, "Goodbye Page");
+
+        MenuUI.CreateTitle(page, "Thanks for playing!");
+        MenuUI.CreateSpacer(page, 16f);
+
+        MenuUI.CreateLabel(
+            page,
+            "The game has ended. You can close this tab.",
+            30f,
+            TextAlignmentOptions.Center,
+            MenuUI.MutedTextColor
+        );
+
+        MenuUI.CreateSpacer(page, 16f);
+        Button again = MenuUI.CreateButton(page, "Back to Menu", BackToMenu);
+
+        pages.Add(PageGoodbye, page.gameObject, again);
+    }
+
     string BuildCreditsText()
     {
         StringBuilder sb = new StringBuilder();
@@ -191,5 +216,40 @@ public class MainMenu : MonoBehaviour
     void StartGame()
     {
         SceneManager.LoadScene(gameSceneName);
+    }
+
+    // Closes the game. In the Unity editor there is no game to close,
+    // so it stops Play mode instead. A browser page cannot be closed
+    // by the game, so there it goes silent and shows a goodbye screen.
+    void QuitGame()
+    {
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false;
+#else
+        if (Application.platform == RuntimePlatform.WebGLPlayer)
+            EndGameInBrowser();
+        else
+            Application.Quit();
+#endif
+    }
+
+    void EndGameInBrowser()
+    {
+        // Stop all sound, including sources that ignore the pause
+        AudioListener.pause = true;
+
+        AudioSource[] sources =
+            FindObjectsByType<AudioSource>(FindObjectsSortMode.None);
+
+        foreach (AudioSource source in sources)
+            source.Stop();
+
+        pages.Show(PageGoodbye);
+    }
+
+    // Reloading the menu also turns the sound back on
+    void BackToMenu()
+    {
+        SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex);
     }
 }
